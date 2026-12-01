@@ -11,7 +11,8 @@ import {
   query, 
   where, 
   getDocs, 
-  setDoc, 
+  setDoc,
+  addDoc,
   serverTimestamp 
 } from "firebase/firestore";
 import { auth, db } from "../../../lib/firebase";
@@ -23,7 +24,7 @@ import {
   CheckCircle, 
   AlertCircle,
   Users,
-  BookOpen
+  Lock
 } from "lucide-react";
 
 interface AlumnoActa {
@@ -34,6 +35,7 @@ interface AlumnoActa {
   unidades: (number | null)[];
   calificacionFinal: number | null;
   estatus: "Aprobada" | "No aprobada" | "En curso";
+  cerrado: boolean;
 }
 
 interface InfoGrupo {
@@ -42,6 +44,7 @@ interface InfoGrupo {
   nombreMateria: string;
   periodo: string;
   numeroUnidades: number;
+  profesorUid: string;
 }
 
 function ProfesorCalificacionesContent() {
@@ -50,6 +53,7 @@ function ProfesorCalificacionesContent() {
   const grupoId = searchParams.get("grupoId");
 
   const [user, setUser] = useState<User | null>(null);
+  const [rolUsuario, setRolUsuario] = useState<string>("");
   const [infoGrupo, setInfoGrupo] = useState<InfoGrupo | null>(null);
   const [alumnos, setAlumnos] = useState<AlumnoActa[]>([]);
   const [loading, setLoading] = useState(true);
@@ -67,14 +71,24 @@ function ProfesorCalificacionesContent() {
 
       try {
         const userDoc = await getDoc(doc(db, "usuarios", currentUser.uid));
-        if (!userDoc.exists() || (userDoc.data().rol !== "PROFESOR" && userDoc.data().rol !== "ADMIN")) {
-          setErrorMsg("Acceso restringido: Vista exclusiva para Docentes autorizados.");
+        if (!userDoc.exists()) {
+          setErrorMsg("Acceso denegado: Perfil institucional no encontrado.");
+          setLoading(false);
+          return;
+        }
+
+        const userData = userDoc.data();
+        const rol = userData.rol || "";
+        setRolUsuario(rol);
+
+        if (userData.activo === false || (rol !== "PROFESOR" && rol !== "ADMIN")) {
+          setErrorMsg("Acceso restringido (403): Vista exclusiva para Docentes activos y autorizados.");
           setLoading(false);
           return;
         }
 
         if (!grupoId) {
-          setErrorMsg("No se especificó el identificador del grupo.");
+          setErrorMsg("Solicitud inválida (400): No se especificó el identificador del grupo.");
           setLoading(false);
           return;
         }
@@ -82,12 +96,29 @@ function ProfesorCalificacionesContent() {
         // 1. Obtener la información del grupo seleccionado
         const grupoDoc = await getDoc(doc(db, "grupos", grupoId));
         if (!grupoDoc.exists()) {
-          setErrorMsg("El grupo solicitado no existe.");
+          setErrorMsg("El grupo solicitado no existe en el periodo vigente.");
           setLoading(false);
           return;
         }
 
         const dataG = grupoDoc.data();
+
+        // 2. Control ReBAC / Anti-IDOR (SC-LAB-006 / 007):
+        // Verificar que el profesor conectado sea el titular real del grupo
+        if (rol === "PROFESOR" && dataG.profesorUid !== currentUser.uid) {
+          await addDoc(collection(db, "auditoria_logs"), {
+            usuarioUid: currentUser.uid,
+            rol,
+            accion: "INTENTO_ACCESO_NO_AUTORIZADO_ACTA",
+            recurso: `grupos/${grupoId}`,
+            detalle: "Bloqueo BOLA/ReBAC: Docente intentó abrir acta de un grupo ajeno.",
+            timestamp: serverTimestamp(),
+          });
+          setErrorMsg("Acceso denegado (403 Forbidden): No figuras como docente titular de este grupo.");
+          setLoading(false);
+          return;
+        }
+
         const unidadesGrupo = Math.max(1, Number(dataG.numeroUnidades || 3));
 
         setInfoGrupo({
@@ -96,9 +127,10 @@ function ProfesorCalificacionesContent() {
           nombreMateria: dataG.nombreMateria || "",
           periodo: dataG.periodo || "",
           numeroUnidades: unidadesGrupo,
+          profesorUid: dataG.profesorUid || "",
         });
 
-        // 2. Traer alumnos inscritos en este grupo específico
+        // 3. Traer alumnos inscritos en este grupo específico
         const qInscritos = query(
           collection(db, "inscripciones"),
           where("grupoId", "==", grupoId)
@@ -109,7 +141,6 @@ function ProfesorCalificacionesContent() {
           getDocs(query(collection(db, "calificaciones"), where("grupoId", "==", grupoId)))
         ]);
 
-        // Mapa de datos de alumnos por UID
         const mapaUsuarios = new Map<string, { noControl: string; nombre: string }>();
         usuariosSnap.forEach((u) => {
           const uData = u.data();
@@ -119,14 +150,13 @@ function ProfesorCalificacionesContent() {
           });
         });
 
-        // Mapa de actas ya existentes en calificaciones
         const mapaCalificaciones = new Map<string, any>();
         calificacionesSnap.forEach((c) => {
           const cData = c.data();
           mapaCalificaciones.set(cData.alumnoUid, { id: c.id, ...cData });
         });
 
-        // 3. Ensamblar la lista de alumnos
+        // 4. Ensamblar la lista de alumnos
         const listaAlumnos: AlumnoActa[] = [];
 
         inscripcionesSnap.forEach((insDoc) => {
@@ -139,7 +169,6 @@ function ProfesorCalificacionesContent() {
 
           const califDoc = mapaCalificaciones.get(alumnoUid);
 
-          // Unidades
           let unidadesArr: (number | null)[] = [];
           if (Array.isArray(califDoc?.unidades)) {
             unidadesArr = [...califDoc.unidades];
@@ -163,16 +192,16 @@ function ProfesorCalificacionesContent() {
             unidades: unidadesArr,
             calificacionFinal: typeof califDoc?.calificacionFinal === "number" ? califDoc.calificacionFinal : null,
             estatus: califDoc?.estatus || "En curso",
+            cerrado: Boolean(califDoc?.cerrado),
           });
         });
 
-        // Ordenar por Número de Control
         listaAlumnos.sort((a, b) => a.noControl.localeCompare(b.noControl));
         setAlumnos(listaAlumnos);
 
       } catch (err) {
         console.error("Error al cargar calificaciones del grupo:", err);
-        setErrorMsg("Error al sincronizar el acta escolar.");
+        setErrorMsg("Error de permisos o sincronización al consultar el acta escolar.");
       } finally {
         setLoading(false);
       }
@@ -181,20 +210,48 @@ function ProfesorCalificacionesContent() {
     return () => unsubscribe();
   }, [router, grupoId]);
 
+  // Validación estricta de entrada (SC-LAB-006):
+  // Rechaza NaN, infinitos, negativos, mayores a 100 y más de 2 decimales
+  const validarNota = (valor: string): number | null => {
+    if (valor.trim() === "") return null;
+    if (!/^\d+(\.\d{1,2})?$/.test(valor.trim())) return NaN;
+    const numero = Number(valor);
+    if (!Number.isFinite(numero) || numero < 0 || numero > 100) return NaN;
+    return numero;
+  };
+
   const handleCalificacionChange = (actaId: string, idxUnidad: number, valor: string) => {
-    const num = valor === "" ? null : Math.min(100, Math.max(0, parseInt(valor, 10) || 0));
+    const parsed = validarNota(valor);
+    if (valor.trim() !== "" && Number.isNaN(parsed)) {
+      return; // Ignora entradas fuera de rango [0, 100] o con más de 2 decimales
+    }
+
     setAlumnos((prev) =>
       prev.map((al) => {
-        if (al.actaId !== actaId) return al;
+        if (al.actaId !== actaId || al.cerrado) return al;
         const arr = [...al.unidades];
-        arr[idxUnidad] = num;
+        arr[idxUnidad] = parsed;
         return { ...al, unidades: arr };
       })
     );
   };
 
   const guardarCalificacion = async (alumno: AlumnoActa) => {
-    if (!infoGrupo) return;
+    if (!infoGrupo || !user) return;
+
+    if (alumno.cerrado && rolUsuario !== "ADMIN") {
+      alert("Esta acta ya se encuentra cerrada y no admite modificaciones.");
+      return;
+    }
+
+    // Revalidación final antes de enviar a Firestore
+    for (const nota of alumno.unidades) {
+      if (nota !== null && (!Number.isFinite(nota) || nota < 0 || nota > 100)) {
+        alert("Validación rechazada (400): Todas las calificaciones deben estar entre 0 y 100.");
+        return;
+      }
+    }
+
     setGuardandoId(alumno.actaId);
     setNoticia(null);
 
@@ -224,10 +281,11 @@ function ProfesorCalificacionesContent() {
         grupoId: infoGrupo.id,
         claveMateria: infoGrupo.claveMateria,
         nombreMateria: infoGrupo.nombreMateria,
-        profesorUid: user?.uid || "",
+        profesorUid: infoGrupo.profesorUid || user.uid,
         unidades: alumno.unidades,
         calificacionFinal: promedio,
         estatus: estatusFinal,
+        cerrado: alumno.cerrado,
         creditos: 5,
         semestre: 9,
         actualizadoEn: serverTimestamp(),
@@ -239,14 +297,24 @@ function ProfesorCalificacionesContent() {
 
       await setDoc(doc(db, "calificaciones", alumno.actaId), payload, { merge: true });
 
+      // Trazabilidad Forense Inmutable (auditoria_logs)
+      await addDoc(collection(db, "auditoria_logs"), {
+        usuarioUid: user.uid,
+        rol: rolUsuario || "PROFESOR",
+        accion: "MODIFICACION_CALIFICACION",
+        recurso: `calificaciones/${alumno.actaId}`,
+        detalle: `Grupo ${infoGrupo.claveMateria} | Alumno ${alumno.noControl} | Final: ${promedio ?? "En curso"} (${estatusFinal})`,
+        timestamp: serverTimestamp(),
+      });
+
       setAlumnos((prev) =>
         prev.map((a) => (a.actaId === alumno.actaId ? { ...a, calificacionFinal: promedio, estatus: estatusFinal } : a))
       );
 
-      setNoticia(`Calificaciones de [${alumno.noControl}] ${alumno.nombreCompleto} guardadas: ${estatusFinal}.`);
+      setNoticia(`Calificaciones de [${alumno.noControl}] ${alumno.nombreCompleto} guardadas y auditadas: ${estatusFinal}.`);
     } catch (err) {
       console.error("Error al guardar calificaciones:", err);
-      alert("Error al asentar notas en el servidor.");
+      alert("Error al asentar notas en el servidor. Verifica tus permisos sobre este grupo.");
     } finally {
       setGuardandoId(null);
     }
@@ -256,7 +324,7 @@ function ProfesorCalificacionesContent() {
     return (
       <div className="min-h-[calc(100vh-160px)] flex flex-col items-center justify-center space-y-4">
         <div className="w-10 h-10 border-4 border-emerald-500/20 border-t-emerald-500 rounded-full animate-spin" />
-        <p className="text-slate-400 text-xs font-mono">Cargando acta oficial del grupo...</p>
+        <p className="text-slate-400 text-xs font-mono">Validando titularidad y cargando acta oficial...</p>
       </div>
     );
   }
@@ -265,7 +333,7 @@ function ProfesorCalificacionesContent() {
     return (
       <div className="max-w-md mx-auto my-16 p-6 rounded-2xl bg-rose-950/30 border border-rose-500/30 text-center space-y-4">
         <AlertCircle className="w-12 h-12 text-rose-400 mx-auto" />
-        <h2 className="text-lg font-bold text-white">Error de Consulta</h2>
+        <h2 className="text-lg font-bold text-white">Acceso Denegado / Error de Consulta</h2>
         <p className="text-xs text-rose-300">{errorMsg}</p>
         <Link href="/profesor/grupos" className="inline-block px-4 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-slate-300">
           Volver a Mis Grupos
@@ -281,7 +349,7 @@ function ProfesorCalificacionesContent() {
         <div>
           <div className="inline-flex items-center gap-2 bg-emerald-950/70 border border-emerald-800/60 px-3 py-1 rounded-full text-[11px] font-semibold text-emerald-300 mb-2">
             <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-            <span>Acta de Evaluación Oficial</span>
+            <span>Acta de Evaluación Oficial · Control ReBAC Activo</span>
           </div>
           <h1 className="text-3xl font-black text-white tracking-tight">
             {infoGrupo.nombreMateria}
@@ -367,10 +435,12 @@ function ProfesorCalificacionesContent() {
                           type="number"
                           min="0"
                           max="100"
+                          step="0.01"
+                          disabled={alumno.cerrado && rolUsuario !== "ADMIN"}
                           value={alumno.unidades[idx] ?? ""}
                           onChange={(e) => handleCalificacionChange(alumno.actaId, idx, e.target.value)}
                           placeholder="-"
-                          className="w-12 py-1 bg-slate-950 border border-slate-700 rounded-lg text-center text-white text-xs focus:ring-1 focus:ring-emerald-500 outline-none"
+                          className="w-14 py-1 bg-slate-950 border border-slate-700 rounded-lg text-center text-white text-xs focus:ring-1 focus:ring-emerald-500 outline-none disabled:opacity-50"
                         />
                       </td>
                     ))}
@@ -402,14 +472,20 @@ function ProfesorCalificacionesContent() {
                     </td>
 
                     <td className="px-4 py-3 text-center">
-                      <button
-                        onClick={() => guardarCalificacion(alumno)}
-                        disabled={guardandoId === alumno.actaId}
-                        className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-sans font-semibold transition disabled:opacity-50 inline-flex items-center gap-1 shadow-sm"
-                      >
-                        <Save className="w-3.5 h-3.5" />
-                        <span>{guardandoId === alumno.actaId ? "..." : "Guardar"}</span>
-                      </button>
+                      {alumno.cerrado && rolUsuario !== "ADMIN" ? (
+                        <span className="inline-flex items-center gap-1 text-[11px] text-slate-500 font-sans">
+                          <Lock className="w-3 h-3" /> Cerrada
+                        </span>
+                      ) : (
+                        <button
+                          onClick={() => guardarCalificacion(alumno)}
+                          disabled={guardandoId === alumno.actaId}
+                          className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-sans font-semibold transition disabled:opacity-50 inline-flex items-center gap-1 shadow-sm"
+                        >
+                          <Save className="w-3.5 h-3.5" />
+                          <span>{guardandoId === alumno.actaId ? "..." : "Guardar"}</span>
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))
@@ -421,6 +497,7 @@ function ProfesorCalificacionesContent() {
     </div>
   );
 }
+
 export default function ProfesorCalificacionesPage() {
   return (
     <Suspense fallback={<div>Cargando calificaciones...</div>}>

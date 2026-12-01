@@ -27,6 +27,8 @@ interface CalificacionMateria {
 export default function CalificacionesPage() {
   const router = useRouter();
   const [user, setUser] = useState<User | null>(null);
+  const [matriculaAlumno, setMatriculaAlumno] = useState<string>("");
+  const [nombreAlumno, setNombreAlumno] = useState<string>("");
   const [calificaciones, setCalificaciones] = useState<CalificacionMateria[]>([]);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState("");
@@ -40,7 +42,7 @@ export default function CalificacionesPage() {
       setUser(currentUser);
 
       try {
-        // 1. Verificación de Rol
+        // 1. Verificación de Rol y Estado Activo (RBAC)
         const userDocRef = doc(db, "usuarios", currentUser.uid);
         const userDocSnap = await getDoc(userDocRef);
 
@@ -51,13 +53,23 @@ export default function CalificacionesPage() {
         }
 
         const dataUsuario = userDocSnap.data();
-        if (dataUsuario.rol !== "ESTUDIANTE" && dataUsuario.rol !== "ADMIN") {
-          setErrorMsg("Acceso restringido: Esta vista es exclusiva para alumnos matriculados.");
+        if (dataUsuario.activo === false) {
+          await signOut(auth);
+          setErrorMsg("Tu cuenta se encuentra suspendida por seguridad. Contacta a Administración.");
           setLoading(false);
           return;
         }
 
-        // 2. Obtener inscripciones reales del alumno
+        if (dataUsuario.rol !== "ESTUDIANTE" && dataUsuario.rol !== "ADMIN") {
+          setErrorMsg("Acceso restringido (403): Esta vista es exclusiva para alumnos matriculados.");
+          setLoading(false);
+          return;
+        }
+
+        setMatriculaAlumno(dataUsuario.matricula_nomina || dataUsuario.matricula || "");
+        setNombreAlumno(dataUsuario.nombre || currentUser.email || "");
+
+        // 2. Obtener inscripciones y calificaciones filtradas estrictamente por UID (Anti-IDOR / BOLA)
         const qInscripciones = query(
           collection(db, "inscripciones"),
           where("alumnoUid", "==", currentUser.uid)
@@ -74,21 +86,22 @@ export default function CalificacionesPage() {
         const mapaCalificaciones = new Map<string, any>();
         calificacionesSnap.forEach((c) => {
           const cData = c.data();
-          if (cData.grupoId) {
+          // Defensa en profundidad: validar propiedad explícita en cliente además de Firestore Rules
+          if (cData.grupoId && cData.alumnoUid === currentUser.uid) {
             mapaCalificaciones.set(cData.grupoId, cData);
           }
         });
 
-        // 3. Cruzar inscripciones para garantizar que toda materia inscrita aparezca
+        // 3. Cruzar inscripciones propias para ensamblar la boleta
         const materiasLista: CalificacionMateria[] = [];
 
         inscripcionesSnap.forEach((inscDoc) => {
           const inscData = inscDoc.data();
+          if (inscData.alumnoUid !== currentUser.uid) return;
+
           const grupoId = inscData.grupoId;
           const grupoInfo = mapaGrupos.get(grupoId);
           const califInfo = mapaCalificaciones.get(grupoId);
-
-          const totalUnidades = Number(grupoInfo?.numeroUnidades || 3);
 
           let unidadesArr: (number | null)[] = [];
           if (califInfo?.unidades && Array.isArray(califInfo.unidades)) {
@@ -107,9 +120,9 @@ export default function CalificacionesPage() {
 
           materiasLista.push({
             id: inscDoc.id,
-            semestre: 9,
+            semestre: Number(califInfo?.semestre || 9),
             nombre: grupoInfo?.nombreMateria || "Materia Inscrita",
-            creditos: 5,
+            creditos: Number(califInfo?.creditos || 5),
             unidades: unidadesArr,
             calificacionFinal: typeof califInfo?.calificacionFinal === "number" ? califInfo.calificacionFinal : null,
           });
@@ -164,13 +177,15 @@ export default function CalificacionesPage() {
         <div>
           <div className="inline-flex items-center gap-2 bg-blue-950/70 border border-blue-800/60 px-3 py-1 rounded-full text-[11px] font-semibold text-blue-300 mb-2">
             <ShieldCheck className="w-3.5 h-3.5 text-blue-400" />
-            <span>Portal del Estudiante · Periodo Escolar Vigente</span>
+            <span>
+              Portal del Estudiante · Sesión Vinculada {matriculaAlumno ? `[${matriculaAlumno}]` : ""}
+            </span>
           </div>
           <h1 className="text-2xl sm:text-3xl font-black text-white tracking-tight">
             Consulta de Calificaciones
           </h1>
           <p className="text-xs text-slate-400">
-            TecNM / Instituto Tecnológico de Toluca · Reporte Oficial de Evaluación
+            {nombreAlumno ? `${nombreAlumno} · ` : ""}TecNM / Instituto Tecnológico de Toluca · Reporte Oficial
           </p>
         </div>
 
@@ -261,7 +276,7 @@ export default function CalificacionesPage() {
       <div className="flex flex-col sm:flex-row items-center justify-between gap-3 p-4 rounded-xl bg-slate-900/40 border border-slate-800 text-[11px] text-slate-500">
         <span className="flex items-center gap-1.5 text-slate-400">
           <BookOpen className="w-3.5 h-3.5 text-blue-400" />
-          Consulta de calificaciones personales
+          Consulta protegida contra IDOR (vinculada exclusivamente a tu UID)
         </span>
         <span className="text-slate-500 font-medium">Sistema Integral de Información Escolar</span>
       </div>

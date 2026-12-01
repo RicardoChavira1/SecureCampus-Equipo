@@ -1,21 +1,33 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { sendPasswordResetEmail } from "firebase/auth";
-import { auth } from "../../lib/firebase";
+import { collection, addDoc, serverTimestamp } from "firebase/firestore";
+import { auth, db } from "../../lib/firebase";
 import { ShieldCheck, Mail, ArrowLeft, CheckCircle2, AlertTriangle, KeyRound } from "lucide-react";
 
 export default function RecuperarPage() {
   const [correo, setCorreo] = useState("");
   const [loading, setLoading] = useState(false);
+  const [cooldown, setCooldown] = useState(0);
   const [feedbackMsg, setFeedbackMsg] = useState<{ tipo: "info" | "error"; texto: string } | null>(null);
 
-  // Lista blanca estricta de dominios institucionales válidos
-  const DOMINIOS_VALIDOS = ["@toluca.tecnm.mx", "@gmail.com"];
+  // Lista blanca estricta alineada con LoginPage
+  const DOMINIOS_VALIDOS = ["@toluca.tecnm.mx", "@ittoluca.edu.mx"];
+
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const timer = setInterval(() => {
+      setCooldown((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [cooldown]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (cooldown > 0) return;
+
     setFeedbackMsg(null);
     setLoading(true);
 
@@ -29,7 +41,7 @@ export default function RecuperarPage() {
       setLoading(false);
       setFeedbackMsg({
         tipo: "error",
-        texto: "Acceso restringido: Solo se admiten correos institucionales (@toluca.tecnm.mx).",
+        texto: "Acceso restringido: Solo se admiten correos institucionales (@toluca.tecnm.mx o @ittoluca.edu.mx).",
       });
       return;
     }
@@ -37,12 +49,26 @@ export default function RecuperarPage() {
     try {
       // 3. Solicitud de restablecimiento vía Firebase Auth
       await sendPasswordResetEmail(auth, correoNormalizado);
-    } catch (err: unknown) {
+    } catch {
       // Registro defensivo: Se omite mostrar el error de Firebase para evitar User Enumeration
     } finally {
-      // 4. Control de Seguridad: Respuesta indistinguible (Mitigación OWASP A07)
-      // Tanto si la cuenta existe como si no, devolvemos el mismo mensaje neutral.
+      // 4. Trazabilidad Forense en Bitácora
+      try {
+        await addDoc(collection(db, "auditoria_logs"), {
+          usuarioUid: "ANONIMO_RECUPERACION",
+          rol: "NO_AUTENTICADO",
+          accion: "SOLICITUD_RECUPERACION_CLAVE",
+          recurso: "auth/password-reset",
+          detalle: `Solicitud de enlace de recuperación procesada para ${correoNormalizado}`,
+          timestamp: serverTimestamp(),
+        });
+      } catch {
+        // Silencioso si las reglas requieren sesión previa
+      }
+
+      // 5. Control de Seguridad: Respuesta indistinguible (Mitigación OWASP A07)
       setLoading(false);
+      setCooldown(30);
       setFeedbackMsg({
         tipo: "info",
         texto: "Si la cuenta pertenece a los dominios del instituto y está activa, se ha enviado un enlace para restablecer tu contraseña. Revisa tu bandeja de entrada o spam.",
@@ -120,10 +146,14 @@ export default function RecuperarPage() {
 
           <button
             type="submit"
-            disabled={loading}
+            disabled={loading || cooldown > 0}
             className="w-full flex justify-center items-center py-2.5 px-4 border border-transparent text-sm font-bold rounded-xl text-white bg-blue-600 hover:bg-blue-500 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 transition-all disabled:opacity-50 disabled:cursor-not-allowed shadow-lg shadow-blue-600/20"
           >
-            {loading ? "Generando solicitud..." : "Enviar Enlace de Recuperación"}
+            {loading
+              ? "Generando solicitud..."
+              : cooldown > 0
+              ? `Espera ${cooldown}s para reenviar`
+              : "Enviar Enlace de Recuperación"}
           </button>
         </form>
 

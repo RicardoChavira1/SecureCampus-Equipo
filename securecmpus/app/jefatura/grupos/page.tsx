@@ -64,7 +64,7 @@ const FORM_INICIAL = {
   profesorUid: "",
   cupoMaximo: "30",
   horario: "",
-  numeroUnidades: "3", // Valor por defecto
+  numeroUnidades: "3",
 };
 
 export default function JefaturaGruposPage() {
@@ -177,11 +177,21 @@ export default function JefaturaGruposPage() {
           return;
         }
 
-        const rol = usuarioSnap.data().rol;
+        const userData = usuarioSnap.data();
+
+        // Verificación de estado activo de cuenta (RBAC)
+        if (userData.activo === false) {
+          await signOut(auth);
+          setAccesoDenegado(true);
+          setErrorMsg("Tu cuenta institucional está suspendida por seguridad.");
+          return;
+        }
+
+        const rol = userData.rol;
 
         if (rol !== "JEFE_CARRERA" && rol !== "ADMIN") {
           setAccesoDenegado(true);
-          setErrorMsg("Acceso restringido: esta vista es exclusiva para Jefatura de Carrera.");
+          setErrorMsg("Acceso restringido (403): esta vista es exclusiva para Jefatura de Carrera.");
           return;
         }
 
@@ -199,7 +209,7 @@ export default function JefaturaGruposPage() {
     return () => unsubscribe();
   }, [router]);
 
-  const registrarAuditoria = async (accion: string, recurso: string) => {
+  const registrarAuditoria = async (accion: string, recurso: string, detalle: string) => {
     if (!user) return;
 
     try {
@@ -208,7 +218,7 @@ export default function JefaturaGruposPage() {
         rol: rolActual,
         accion,
         recurso,
-        ip: "CLIENTE_WEB",
+        detalle,
         timestamp: serverTimestamp(),
       });
     } catch {
@@ -314,13 +324,18 @@ export default function JefaturaGruposPage() {
           profesorUid,
           profesorNombre: profesorSeleccionado.nombre,
           cupoMaximo,
+          cupoDisponible: Math.max(0, cupoMaximo - grupoActual.inscritosActuales),
           horario,
           numeroUnidades,
           actualizadoEn: serverTimestamp(),
         });
 
-        await registrarAuditoria("ACTUALIZAR_GRUPO", `grupos/${editandoId}`);
-        setNoticia("Grupo actualizado correctamente.");
+        await registrarAuditoria(
+          "ACTUALIZAR_GRUPO",
+          `grupos/${editandoId}`,
+          `Grupo ${claveMateria} (${nombreMateria}) actualizado | Titular: ${profesorSeleccionado.nombre}`
+        );
+        setNoticia("Grupo actualizado correctamente y registrado en bitácora.");
       } else {
         const nuevo = await addDoc(collection(db, "grupos"), {
           claveMateria,
@@ -330,6 +345,7 @@ export default function JefaturaGruposPage() {
           profesorNombre: profesorSeleccionado.nombre,
           creadoPor: user.uid,
           cupoMaximo,
+          cupoDisponible: cupoMaximo,
           horario,
           numeroUnidades,
           inscritosActuales: 0,
@@ -340,8 +356,12 @@ export default function JefaturaGruposPage() {
           grupoId: nuevo.id,
         });
 
-        await registrarAuditoria("CREAR_GRUPO", `grupos/${nuevo.id}`);
-        setNoticia("Grupo creado correctamente.");
+        await registrarAuditoria(
+          "CREAR_GRUPO",
+          `grupos/${nuevo.id}`,
+          `Apertura de grupo ${claveMateria} (${nombreMateria}) | Titular: ${profesorSeleccionado.nombre}`
+        );
+        setNoticia("Grupo creado correctamente y registrado en bitácora.");
       }
 
       limpiarFormulario();
@@ -595,7 +615,6 @@ export default function JefaturaGruposPage() {
             />
           </div>
 
-          {/* Selector de Unidades Temáticas */}
           <div>
             <label className="block text-xs font-semibold text-slate-300 uppercase mb-1">
               Número de Unidades
