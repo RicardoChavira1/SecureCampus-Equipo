@@ -282,7 +282,7 @@ export default function CargaAcademicaPage() {
           err.message.includes("permission-denied") ||
           err.message.includes("Missing or insufficient permissions")
         ) {
-          mensaje = "Error de permisos en Firestore al actualizar el cupo. Verifica las reglas de seguridad.";
+          mensaje = "No tienes permiso para actualizar el cupo del grupo.";
         }
       }
 

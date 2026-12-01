@@ -19,7 +19,6 @@ import { initializeApp, getApps, getApp } from "firebase/app";
 import { getAuth, createUserWithEmailAndPassword, signOut as secondarySignOut } from "firebase/auth";
 import { auth, db } from "../../../lib/firebase";
 import { 
-  ShieldCheck, 
   UserPlus, 
   Users, 
   Search, 
@@ -147,7 +146,7 @@ export default function AdminDashboardPage() {
       setUsuarios(lista);
     } catch (err) {
       console.error("Error al cargar lista de usuarios:", err);
-      setMensaje({ tipo: "error", texto: "No se pudieron obtener los usuarios de Firestore." });
+      setMensaje({ tipo: "error", texto: "No se pudieron cargar los usuarios." });
     } finally {
       setCargandoLista(false);
     }
@@ -215,7 +214,7 @@ export default function AdminDashboardPage() {
 
       setMensaje({
         tipo: "exito",
-        texto: `Usuario ${nombre} aprovisionado con éxito en Firebase Authentication y Firestore.`,
+        texto: `Usuario ${nombre} registrado correctamente.`,
       });
 
       setNombre("");
@@ -227,7 +226,7 @@ export default function AdminDashboardPage() {
       console.error("Error al aprovisionar usuario:", err);
       let errorTexto = "Error al registrar el usuario.";
       if (err.code === "auth/email-already-in-use") {
-        errorTexto = "El correo ya está registrado en Firebase Authentication.";
+        errorTexto = "El correo ya está registrado.";
       } else if (err.code === "auth/weak-password") {
         errorTexto = "La contraseña debe tener al menos 6 caracteres.";
       } else if (err.code === "auth/invalid-email") {
@@ -283,12 +282,12 @@ export default function AdminDashboardPage() {
       setMensaje({
         tipo: "exito",
         texto: nuevoEstadoActivo
-          ? `Cuenta de ${u.nombre} desbloqueada en Firestore. Sus parámetros de seguridad volvieron a 0.`
+          ? `Cuenta de ${u.nombre} desbloqueada.`
           : `Cuenta de ${u.nombre} suspendida administrativamente.`,
       });
     } catch (err) {
       console.error("Error al actualizar estado en Firestore:", err);
-      setMensaje({ tipo: "error", texto: "Error al modificar los parámetros en Firestore. Verifica las reglas de seguridad." });
+      setMensaje({ tipo: "error", texto: "No se pudo cambiar el estado de la cuenta." });
     }
   };
 
@@ -344,19 +343,19 @@ export default function AdminDashboardPage() {
       setUsuarioEditando(null);
     } catch (err) {
       console.error("Error al editar:", err);
-      setMensaje({ tipo: "error", texto: "Error al actualizar los datos en Firestore." });
+      setMensaje({ tipo: "error", texto: "No se pudieron actualizar los datos." });
     }
   };
 
   // 7. Eliminar Usuario (DELETE)
   const handleEliminarUsuario = async (u: UsuarioItem) => {
-    const confirmar = window.confirm(`¿Estás seguro de eliminar permanentemente al usuario ${u.nombre}? Esta acción no se puede revertir.`);
+    const confirmar = window.confirm(`¿Deseas eliminar el perfil de ${u.nombre}? Esta acción no elimina sus credenciales de acceso.`);
     if (!confirmar) return;
 
     try {
       await deleteDoc(doc(db, "usuarios", u.id));
       setUsuarios((prev) => prev.filter((item) => item.id !== u.id));
-      setMensaje({ tipo: "exito", texto: `El usuario ${u.nombre} fue eliminado de Firestore.` });
+      setMensaje({ tipo: "exito", texto: `Se eliminó el perfil de ${u.nombre}.` });
     } catch (err) {
       console.error("Error al eliminar usuario:", err);
       setMensaje({ tipo: "error", texto: "Error al intentar eliminar el registro de usuario." });
@@ -378,7 +377,7 @@ export default function AdminDashboardPage() {
       <main className="min-h-[85vh] bg-slate-950 flex items-center justify-center text-white">
         <div className="flex items-center gap-3">
           <div className="w-5 h-5 border-2 border-amber-500 border-t-transparent rounded-full animate-spin" />
-          <span className="text-xs font-mono text-slate-400">Verificando credenciales SysAdmin...</span>
+          <span className="text-xs font-mono text-slate-400">Comprobando acceso...</span>
         </div>
       </main>
     );
@@ -410,14 +409,11 @@ export default function AdminDashboardPage() {
         
         {/* Encabezado */}
         <div>
-          <div className="inline-flex items-center gap-1.5 text-[10px] font-mono uppercase bg-amber-950/70 text-amber-300 border border-amber-800/60 px-2.5 py-0.5 rounded-full font-semibold mb-2">
-            <ShieldCheck className="w-3.5 h-3.5 text-amber-400" /> Módulo de Control de Acceso (RBAC) · SysAdmin
-          </div>
           <h1 className="text-2xl sm:text-3xl font-black text-white tracking-tight">
-            Gestión Central de Usuarios y Plantillas
+            Gestión de usuarios
           </h1>
           <p className="text-xs text-slate-400">
-            Aprovisionamiento simultáneo en Authentication y Firestore con gobernanza de seguridad.
+            Administra las cuentas y los permisos de acceso al portal.
           </p>
         </div>
 
@@ -446,9 +442,9 @@ export default function AdminDashboardPage() {
               <div className="w-10 h-10 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-center text-amber-400">
                 <UserPlus className="w-5 h-5" />
               </div>
-              <h2 className="text-lg font-bold text-white">Alta sin Consola Manual</h2>
+              <h2 className="text-lg font-bold text-white">Registrar usuario</h2>
               <p className="text-xs text-slate-400 leading-relaxed">
-                El sistema crea las credenciales en **Firebase Authentication** y asocia de inmediato su perfil en **Firestore** con el mismo UID oficial.
+                Completa los datos y asigna el perfil correspondiente para registrar una cuenta.
               </p>
             </div>
             <div className="text-[11px] text-slate-500 space-y-1.5 pt-4 border-t border-slate-800 font-mono">
@@ -552,7 +548,7 @@ export default function AdminDashboardPage() {
               disabled={creando}
               className="w-full py-2.5 bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white font-bold text-xs rounded-xl transition shadow-md shadow-amber-600/20"
             >
-              {creando ? "Creando en Authentication y Firestore..." : "Generar Cuenta y Aprovisionar en Firestore"}
+              {creando ? "Registrando usuario..." : "Registrar cuenta"}
             </button>
           </form>
         </div>
@@ -598,7 +594,7 @@ export default function AdminDashboardPage() {
                     <th className="px-4 py-3">Nombre</th>
                     <th className="px-4 py-3">Carrera / Adscripción</th>
                     <th className="px-4 py-3">Correo Institucional</th>
-                    <th className="px-4 py-3">Rol (RBAC)</th>
+                    <th className="px-4 py-3">Rol</th>
                     <th className="px-4 py-3 text-center">Estado</th>
                     <th className="px-4 py-3 text-center">Acciones</th>
                   </tr>
@@ -648,7 +644,7 @@ export default function AdminDashboardPage() {
                             <div className="flex items-center justify-center gap-1.5">
                               <button
                                 onClick={() => toggleEstadoUsuario(u)}
-                                title={!estaBloqueado ? "Bloquear acceso" : "Desbloquear de inmediato (resetear intentos en Firestore)"}
+                                title={!estaBloqueado ? "Bloquear acceso" : "Desbloquear cuenta"}
                                 className={`p-1.5 rounded-lg border transition ${
                                   !estaBloqueado 
                                     ? "bg-amber-950/40 border-amber-800/60 text-amber-300 hover:bg-amber-900/60" 

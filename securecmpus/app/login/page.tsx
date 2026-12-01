@@ -21,7 +21,6 @@ import {
 } from "firebase/firestore";
 import { auth, db } from "../../lib/firebase";
 import { 
-  ShieldCheck, 
   Lock, 
   Mail, 
   Eye, 
@@ -300,7 +299,7 @@ export default function LoginPage() {
             Acceso Institucional
           </h2>
           <p className="text-xs text-slate-400">
-            SecureCampus · Control de Acceso Perimetral Blindado
+            Ingresa con tu cuenta institucional
           </p>
         </div>
 
@@ -375,7 +374,7 @@ export default function LoginPage() {
                 required
                 value={correo}
                 onChange={(e) => setCorreo(e.target.value)}
-                placeholder="l22280999@toluca.tecnm.mx"
+                placeholder="usuario@toluca.tecnm.mx"
                 className="appearance-none block w-full pl-9 pr-3.5 py-2.5 bg-slate-950/80 border border-slate-700/80 placeholder-slate-500 text-white rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent text-sm transition-all shadow-inner"
               />
             </div>
@@ -418,10 +417,7 @@ export default function LoginPage() {
             </div>
           </div>
 
-          <div className="flex items-center justify-between text-xs pt-1">
-            <span className="text-slate-500 font-mono text-[10px] flex items-center gap-1">
-              <ShieldCheck className="w-3.5 h-3.5 text-blue-400" /> Token RBAC
-            </span>
+          <div className="flex items-center justify-end text-xs pt-1">
             <Link
               href="/recuperar"
               className="font-medium text-blue-400 hover:text-blue-300 transition-colors"

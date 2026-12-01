@@ -4,8 +4,8 @@ import Header from "./components/Header";
 import Footer from "./components/Footer";
 
 export const metadata: Metadata = {
-  title: "SecureCampus - Sistema Académico Seguro",
-  description: "Plataforma institucional de gestión escolar con arquitectura defensiva.",
+  title: "SecureCampus - Sistema de gestión académica",
+  description: "Plataforma institucional de gestión escolar.",
 };
 
 export default function RootLayout({

@@ -261,7 +261,7 @@ export default function CalificacionesPage() {
       <div className="flex flex-col sm:flex-row items-center justify-between gap-3 p-4 rounded-xl bg-slate-900/40 border border-slate-800 text-[11px] text-slate-500">
         <span className="flex items-center gap-1.5 text-slate-400">
           <BookOpen className="w-3.5 h-3.5 text-blue-400" />
-          Registros avalados bajo política de consulta confidencial del alumno
+          Consulta de calificaciones personales
         </span>
         <span className="text-slate-500 font-medium">Sistema Integral de Información Escolar</span>
       </div>

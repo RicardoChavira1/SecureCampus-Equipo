@@ -126,9 +126,6 @@ export default function Header() {
               <span className="font-black text-lg tracking-tight text-white group-hover:text-blue-200 transition-colors">
                 SecureCampus
               </span>
-              <span className="hidden sm:inline-flex items-center gap-1 text-[10px] font-mono uppercase bg-blue-950/80 text-blue-300 border border-blue-800/60 px-2 py-0.5 rounded-full font-semibold">
-                <ShieldCheck className="w-3.5 h-3.5 text-blue-400" /> SDLC Seguro
-              </span>
             </div>
           </Link>
         </div>
@@ -188,7 +185,7 @@ export default function Header() {
                 href="/admin/auditoria" 
                 className={`${linkClass("/admin/auditoria")} text-rose-400 flex items-center gap-1`}
               >
-                <ShieldAlert className="w-3.5 h-3.5" /> Bitácora Forense
+                <ShieldAlert className="w-3.5 h-3.5" /> Registro de actividad
               </Link>
             </div>
           )}
@@ -274,7 +271,7 @@ export default function Header() {
             </div>
           ) : (
             <Link
-              href="/login"
+              href="/login" style={pathname === "/login" ? { display: "none" } : undefined}
               className="inline-flex items-center gap-1.5 bg-blue-600 hover:bg-blue-500 text-white text-xs px-4 py-2 rounded-xl font-bold transition-all shadow-md shadow-blue-600/20"
             >
               <LogIn className="w-3.5 h-3.5" />

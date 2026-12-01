@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { onAuthStateChanged, signOut, User } from "firebase/auth";
@@ -44,7 +44,7 @@ interface InfoGrupo {
   numeroUnidades: number;
 }
 
-export default function ProfesorCalificacionesPage() {
+function ProfesorCalificacionesContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const grupoId = searchParams.get("grupoId");
@@ -419,5 +419,12 @@ export default function ProfesorCalificacionesPage() {
         </div>
       </div>
     </div>
+  );
+}
+export default function ProfesorCalificacionesPage() {
+  return (
+    <Suspense fallback={<div>Cargando calificaciones...</div>}>
+      <ProfesorCalificacionesContent />
+    </Suspense>
   );
 }

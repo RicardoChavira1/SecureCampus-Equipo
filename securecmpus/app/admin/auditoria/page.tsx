@@ -7,7 +7,6 @@ import { onAuthStateChanged, signOut } from "firebase/auth";
 import { collection, query, orderBy, limit, getDocs, doc, getDoc } from "firebase/firestore";
 import { auth, db } from "../../../lib/firebase";
 import {
-  ShieldAlert,
   ArrowLeft,
   LogOut,
   Lock,
@@ -122,12 +121,8 @@ export default function AuditoriaPage() {
     <div className="space-y-6 py-6 max-w-7xl mx-auto px-4">
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b border-slate-800 pb-5">
         <div>
-          <div className="inline-flex items-center gap-2 bg-rose-950/70 border border-rose-800/60 px-3 py-1 rounded-full text-[11px] font-semibold text-rose-300 mb-2">
-            <ShieldAlert className="w-3.5 h-3.5 text-rose-400" />
-            <span>Módulo Forense · OWASP A09 Security Logging</span>
-          </div>
-          <h1 className="text-3xl font-black text-white tracking-tight">Bitácora de Auditoría del Sistema</h1>
-          <p className="text-xs text-slate-400">Trazabilidad en tiempo real de eventos, accesos y operaciones críticas</p>
+          <h1 className="text-3xl font-black text-white tracking-tight">Registro de actividad</h1>
+          <p className="text-xs text-slate-400">Consulta los accesos y las operaciones registradas.</p>
         </div>
 
         <div className="flex items-center gap-3">

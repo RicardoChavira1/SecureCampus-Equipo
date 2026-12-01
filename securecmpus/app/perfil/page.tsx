@@ -7,7 +7,6 @@ import { onAuthStateChanged, signOut, User } from "firebase/auth";
 import { doc, getDoc } from "firebase/firestore";
 import { auth, db } from "../../lib/firebase";
 import { 
-  ShieldCheck, 
   UserCheck, 
   GraduationCap, 
   Mail, 
@@ -79,7 +78,7 @@ export default function PerfilPage() {
     return (
       <div className="min-h-[calc(100vh-160px)] flex flex-col items-center justify-center space-y-4">
         <div className="w-10 h-10 border-4 border-blue-500/20 border-t-blue-500 rounded-full animate-spin" />
-        <p className="text-slate-400 text-xs font-mono">Validando identidad criptográfica...</p>
+        <p className="text-slate-400 text-xs font-mono">Cargando perfil...</p>
       </div>
     );
   }
@@ -113,16 +112,9 @@ export default function PerfilPage() {
       {/* Encabezado con Indicador de Seguridad Anti-IDOR */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b border-slate-800 pb-5">
         <div>
-          <div className="inline-flex items-center gap-2 bg-blue-950/70 border border-blue-800/60 px-3 py-1 rounded-full text-[11px] font-semibold text-blue-300 mb-2">
-            <ShieldCheck className="w-3.5 h-3.5 text-blue-400" />
-            <span>Identidad Verificada · Perfil Blindado Anti-IDOR</span>
-          </div>
           <h1 className="text-3xl font-extrabold text-white tracking-tight">
             Expediente Institucional
           </h1>
-          <p className="text-xs text-slate-400 font-mono mt-0.5">
-            UID: {user?.uid}
-          </p>
         </div>
 
         <div className="flex items-center gap-3">
