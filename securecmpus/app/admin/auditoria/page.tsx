@@ -1,13 +1,12 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { onAuthStateChanged, signOut } from "firebase/auth";
 import { collection, query, orderBy, limit, getDocs, doc, getDoc } from "firebase/firestore";
 import { auth, db } from "../../../lib/firebase";
 import {
-  ArrowLeft,
   LogOut,
   Lock,
   RefreshCw,
@@ -22,7 +21,7 @@ interface AuditLog {
   modulo: string;
   detalles: string;
   severidad: "INFO" | "WARNING" | "CRITICAL";
-  fecha?: any;
+  fecha?: unknown;
 }
 
 export default function AuditoriaPage() {
@@ -33,6 +32,55 @@ export default function AuditoriaPage() {
   const [filtroSeveridad, setFiltroSeveridad] = useState("TODOS");
   const [busqueda, setBusqueda] = useState("");
 
+  const cargarLogs = useCallback(async () => {
+    setLoading(true);
+    try {
+      const q = query(collection(db, "auditoria_logs"), orderBy("timestamp", "desc"), limit(50));
+      const snap = await getDocs(q);
+      const lista: AuditLog[] = [];
+      snap.forEach((d) => {
+        const data = d.data();
+        const accionStr = String(data.accion || "EVENTO");
+        const severidadInferida: AuditLog["severidad"] =
+          accionStr.includes("BLOQUEO") || accionStr.includes("NO_AUTORIZADO")
+            ? "CRITICAL"
+            : accionStr.includes("INTENTO") || accionStr.includes("RECUPERACION")
+            ? "WARNING"
+            : "INFO";
+
+        lista.push({
+          id: d.id,
+          usuarioCorreo: String(data.usuarioCorreo || data.usuarioUid || "SISTEMA"),
+          accion: accionStr,
+          modulo: String(data.modulo || data.recurso || data.rol || "GENERAL"),
+          detalles: String(data.detalles || data.detalle || ""),
+          severidad: (data.severidad as AuditLog["severidad"]) || severidadInferida,
+          fecha: data.timestamp || data.fecha
+        });
+      });
+      setLogs(lista);
+    } catch {
+      const snap = await getDocs(collection(db, "auditoria_logs"));
+      const lista: AuditLog[] = [];
+      snap.forEach((d) => {
+        const data = d.data();
+        const accionStr = String(data.accion || "EVENTO");
+        lista.push({
+          id: d.id,
+          usuarioCorreo: String(data.usuarioCorreo || data.usuarioUid || "SISTEMA"),
+          accion: accionStr,
+          modulo: String(data.modulo || data.recurso || data.rol || "GENERAL"),
+          detalles: String(data.detalles || data.detalle || ""),
+          severidad: (data.severidad as AuditLog["severidad"]) || "INFO",
+          fecha: data.timestamp || data.fecha
+        });
+      });
+      setLogs(lista);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (u) => {
       if (!u) {
@@ -40,7 +88,6 @@ export default function AuditoriaPage() {
         return;
       }
 
-      // Verificación estricta de ADMIN
       const docSnap = await getDoc(doc(db, "usuarios", u.uid));
       if (!docSnap.exists() || docSnap.data().rol !== "ADMIN") {
         setErrorAcceso("Acceso Denegado: Esta vista es de uso exclusivo para Auditores y Administradores.");
@@ -49,51 +96,9 @@ export default function AuditoriaPage() {
       }
 
       await cargarLogs();
-      setLoading(false);
     });
     return () => unsub();
-  }, [router]);
-
-  const cargarLogs = async () => {
-    setLoading(true);
-    try {
-      const q = query(collection(db, "auditoria_logs"), orderBy("fecha", "desc"), limit(50));
-      const snap = await getDocs(q);
-      const lista: AuditLog[] = [];
-      snap.forEach((d) => {
-        const data = d.data();
-        lista.push({
-          id: d.id,
-          usuarioCorreo: data.usuarioCorreo || "SISTEMA",
-          accion: data.accion || "EVENTO",
-          modulo: data.modulo || "GENERAL",
-          detalles: data.detalles || "",
-          severidad: data.severidad || "INFO",
-          fecha: data.fecha
-        });
-      });
-      setLogs(lista);
-    } catch {
-      // Si la colección aún no tiene índice ordenado, carga sin orden estricto
-      const snap = await getDocs(collection(db, "auditoria_logs"));
-      const lista: AuditLog[] = [];
-      snap.forEach((d) => {
-        const data = d.data();
-        lista.push({
-          id: d.id,
-          usuarioCorreo: data.usuarioCorreo || "SISTEMA",
-          accion: data.accion || "EVENTO",
-          modulo: data.modulo || "GENERAL",
-          detalles: data.detalles || "",
-          severidad: data.severidad || "INFO",
-          fecha: data.fecha
-        });
-      });
-      setLogs(lista);
-    } finally {
-      setLoading(false);
-    }
-  };
+  }, [router, cargarLogs]);
 
   const logsFiltrados = logs.filter((l) => {
     const matchSeveridad = filtroSeveridad === "TODOS" || l.severidad === filtroSeveridad;
@@ -122,7 +127,7 @@ export default function AuditoriaPage() {
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b border-slate-800 pb-5">
         <div>
           <h1 className="text-3xl font-black text-white tracking-tight">Registro de actividad</h1>
-          <p className="text-xs text-slate-400">Consulta los accesos y las operaciones registradas.</p>
+          <p className="text-xs text-slate-400">Bitácora forense inmutable de accesos y operaciones críticas.</p>
         </div>
 
         <div className="flex items-center gap-3">
@@ -130,7 +135,7 @@ export default function AuditoriaPage() {
             onClick={cargarLogs}
             className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 rounded-xl text-xs font-semibold transition flex items-center gap-1.5"
           >
-            <RefreshCw className="w-3.5 h-3.5" />
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
             <span>Actualizar</span>
           </button>
           <Link
@@ -181,9 +186,9 @@ export default function AuditoriaPage() {
             <thead className="bg-slate-950/80 text-slate-400 uppercase font-mono text-[11px] border-b border-slate-800">
               <tr>
                 <th className="px-4 py-3">Severidad</th>
-                <th className="px-4 py-3">Módulo</th>
+                <th className="px-4 py-3">Módulo / Recurso</th>
                 <th className="px-4 py-3">Acción</th>
-                <th className="px-4 py-3">Usuario</th>
+                <th className="px-4 py-3">Usuario / UID</th>
                 <th className="px-4 py-3">Detalle</th>
               </tr>
             </thead>

@@ -1,12 +1,13 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { 
   signInWithEmailAndPassword, 
   signOut, 
-  sendEmailVerification 
+  sendEmailVerification,
+  User
 } from "firebase/auth";
 import { 
   doc, 
@@ -33,6 +34,10 @@ import {
   CheckCircle2
 } from "lucide-react";
 
+const DOMINIOS_VALIDOS = ["@toluca.tecnm.mx", "@ittoluca.edu.mx"];
+const MAX_INTENTOS = 5;
+const TIEMPO_BLOQUEO_MS = 15 * 60 * 1000; // 15 minutos
+
 export default function LoginPage() {
   const router = useRouter();
   const [correo, setCorreo] = useState("");
@@ -41,26 +46,22 @@ export default function LoginPage() {
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [noticiaExito, setNoticiaExito] = useState("");
-  const [unverifiedUser, setUnverifiedUser] = useState<any | null>(null);
+  const [unverifiedUser, setUnverifiedUser] = useState<User | null>(null);
   const [resendStatus, setResendStatus] = useState<string | null>(null);
   
   // Rate Limiting
   const [failedAttempts, setFailedAttempts] = useState(0);
   const [lockSecondsRemaining, setLockSecondsRemaining] = useState(0);
 
-  const DOMINIOS_VALIDOS = ["@toluca.tecnm.mx", "@ittoluca.edu.mx"];
-  const MAX_INTENTOS = 5;
-  const TIEMPO_BLOQUEO_MS = 15 * 60 * 1000; // 15 minutos
-
   // Limpieza total del bloqueo en cliente (sin tokens ni secretos en almacenamiento)
-  const limpiarBloqueoLocal = () => {
+  const limpiarBloqueoLocal = useCallback(() => {
     sessionStorage.removeItem("sc_login_lock");
     sessionStorage.removeItem("sc_login_attempts");
     sessionStorage.removeItem("sc_blocked_email");
     setFailedAttempts(0);
     setLockSecondsRemaining(0);
     setErrorMsg("");
-  };
+  }, []);
 
   // Registro auxiliar en Bitácora Forense
   const registrarEventoAuditoria = async (
@@ -80,35 +81,38 @@ export default function LoginPage() {
         timestamp: serverTimestamp(),
       });
     } catch (e) {
-      // Silencioso si las reglas requieren sesión para este evento anónimo
       console.warn("Bitácora diferida:", e);
     }
   };
 
-  // 1. Sincronización inicial del temporizador persistido en sesión
+  // 1. Sincronización inicial del temporizador persistido en sesión (asíncrona para cumplir React 19 ESLint)
   useEffect(() => {
-    const savedLock = sessionStorage.getItem("sc_login_lock");
-    const savedAttempts = sessionStorage.getItem("sc_login_attempts");
-    const savedEmail = sessionStorage.getItem("sc_blocked_email");
-    
-    if (savedEmail && !correo) {
-      setCorreo(savedEmail);
-    }
+    const syncTimer = setTimeout(() => {
+      const savedLock = sessionStorage.getItem("sc_login_lock");
+      const savedAttempts = sessionStorage.getItem("sc_login_attempts");
+      const savedEmail = sessionStorage.getItem("sc_blocked_email");
 
-    if (savedAttempts) {
-      setFailedAttempts(parseInt(savedAttempts, 10));
-    }
-
-    if (savedLock) {
-      const lockUntil = parseInt(savedLock, 10);
-      const remaining = Math.ceil((lockUntil - Date.now()) / 1000);
-      if (remaining > 0) {
-        setLockSecondsRemaining(remaining);
-      } else {
-        limpiarBloqueoLocal();
+      if (savedEmail) {
+        setCorreo((prev) => prev || savedEmail);
       }
-    }
-  }, []);
+
+      if (savedAttempts) {
+        setFailedAttempts(parseInt(savedAttempts, 10));
+      }
+
+      if (savedLock) {
+        const lockUntil = parseInt(savedLock, 10);
+        const remaining = Math.ceil((lockUntil - Date.now()) / 1000);
+        if (remaining > 0) {
+          setLockSecondsRemaining(remaining);
+        } else {
+          limpiarBloqueoLocal();
+        }
+      }
+    }, 0);
+
+    return () => clearTimeout(syncTimer);
+  }, [limpiarBloqueoLocal]);
 
   // 2. Temporizador regresivo local
   useEffect(() => {
@@ -125,7 +129,7 @@ export default function LoginPage() {
     }, 1000);
 
     return () => clearInterval(timer);
-  }, [lockSecondsRemaining]);
+  }, [lockSecondsRemaining, limpiarBloqueoLocal]);
 
   // 3. Listener Reactivo en Tiempo Real con Firestore (Desbloqueo remoto por Admin)
   useEffect(() => {
@@ -144,7 +148,6 @@ export default function LoginPage() {
           const ahora = Date.now();
           const fechaBloqueo = data.bloqueadoEn?.toMillis ? data.bloqueadoEn.toMillis() : 0;
 
-          // Caso A: Ya pasaron los 15 minutos reales en Firestore -> Auto-desbloqueo
           if (data.bloqueadoPorSeguridad && fechaBloqueo > 0 && (ahora - fechaBloqueo) >= TIEMPO_BLOQUEO_MS) {
             try {
               await updateDoc(doc(db, "usuarios", userDoc.id), {
@@ -161,7 +164,6 @@ export default function LoginPage() {
             return;
           }
 
-          // Caso B: El Admin lo desbloqueó en Firestore
           if (data.activo === true && !data.bloqueadoPorSeguridad && lockSecondsRemaining > 0) {
             limpiarBloqueoLocal();
             setNoticiaExito("Tu cuenta fue desbloqueada por el Administrador. Ya puedes acceder.");
@@ -169,12 +171,12 @@ export default function LoginPage() {
         }
       },
       () => {
-        // Evita error en consola si las reglas restringen lectura previa al login
+        // Silencioso si las reglas restringen lectura previa al login
       }
     );
 
     return () => unsubscribe();
-  }, [correo, lockSecondsRemaining]);
+  }, [correo, lockSecondsRemaining, limpiarBloqueoLocal]);
 
   const formatearTiempo = (segundosTotales: number) => {
     const min = Math.floor(segundosTotales / 60);
@@ -198,7 +200,7 @@ export default function LoginPage() {
 
         await registrarEventoAuditoria(
           snap.docs[0].id,
-          snap.docs[0].data().rol || "DESCONOCIDO",
+          String(snap.docs[0].data().rol || "DESCONOCIDO"),
           "BLOQUEO_SEGURIDAD_LOGIN",
           `usuarios/${snap.docs[0].id}`,
           `Cuenta (${correoObjetivo}) bloqueada automáticamente tras ${MAX_INTENTOS} intentos fallidos.`
@@ -222,7 +224,6 @@ export default function LoginPage() {
     const correoNormalizado = correo.trim().toLowerCase();
     const esDominioValido = DOMINIOS_VALIDOS.some((d) => correoNormalizado.endsWith(d));
 
-    // Mensaje genérico anti-enumeración
     if (!esDominioValido) {
       setLoading(false);
       setErrorMsg("Credenciales de acceso inválidas o usuario inactivo.");
@@ -230,11 +231,9 @@ export default function LoginPage() {
     }
 
     try {
-      // 1. Autenticación en Firebase Auth
       const userCredential = await signInWithEmailAndPassword(auth, correoNormalizado, password);
       const user = userCredential.user;
 
-      // 2. Comprobación en Firestore
       const userDocRef = doc(db, "usuarios", user.uid);
       const userSnapshot = await getDoc(userDocRef);
 
@@ -249,7 +248,6 @@ export default function LoginPage() {
       const ahora = Date.now();
       const fechaBloqueo = userData.bloqueadoEn?.toMillis ? userData.bloqueadoEn.toMillis() : 0;
 
-      // 3. Verificación de expiración de los 15 minutos al loguear
       if (userData.bloqueadoPorSeguridad && fechaBloqueo > 0 && (ahora - fechaBloqueo) >= TIEMPO_BLOQUEO_MS) {
         await updateDoc(userDocRef, {
           activo: true,
@@ -262,11 +260,10 @@ export default function LoginPage() {
         limpiarBloqueoLocal();
       }
 
-      // 4. Validación de cuenta bloqueada
       if (userData.activo === false || userData.bloqueadoPorSeguridad === true) {
         await registrarEventoAuditoria(
           user.uid,
-          userData.rol || "DESCONOCIDO",
+          String(userData.rol || "DESCONOCIDO"),
           "INTENTO_LOGIN_CUENTA_BLOQUEADA",
           `usuarios/${user.uid}`,
           `Intento de acceso rechazado sobre cuenta bloqueada (${correoNormalizado}).`
@@ -277,17 +274,15 @@ export default function LoginPage() {
         return;
       }
 
-      // Éxito: limpiar contadores y auditar inicio de sesión
       limpiarBloqueoLocal();
       await registrarEventoAuditoria(
         user.uid,
-        userData.rol || "SIN_ROL",
+        String(userData.rol || "SIN_ROL"),
         "LOGIN_EXITOSO",
         `usuarios/${user.uid}`,
         `Inicio de sesión institucional correcto (${correoNormalizado}).`
       );
 
-      // Redirección por Rol (RBAC)
       switch (userData.rol) {
         case "ESTUDIANTE":
           router.push("/estudiante/calificaciones");
@@ -304,7 +299,7 @@ export default function LoginPage() {
         default:
           router.push("/perfil");
       }
-    } catch (err: unknown) {
+    } catch {
       const nextAttempts = failedAttempts + 1;
       setFailedAttempts(nextAttempts);
       sessionStorage.setItem("sc_login_attempts", nextAttempts.toString());
@@ -356,7 +351,6 @@ export default function LoginPage() {
           </p>
         </div>
 
-        {/* Notificación cuando el Admin desbloquea */}
         {noticiaExito && (
           <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2">
             <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
@@ -364,7 +358,6 @@ export default function LoginPage() {
           </div>
         )}
 
-        {/* Notificación de Error */}
         {errorMsg && (
           <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-start gap-2.5">
             <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
@@ -396,7 +389,6 @@ export default function LoginPage() {
           </div>
         )}
 
-        {/* Indicador de Bloqueo */}
         {bloqueado && (
           <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs flex items-center justify-between font-mono">
             <div className="flex items-center gap-2">

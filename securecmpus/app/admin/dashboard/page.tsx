@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { onAuthStateChanged, User } from "firebase/auth";
 import { 
@@ -14,8 +14,7 @@ import {
   addDoc, 
   serverTimestamp 
 } from "firebase/firestore";
-// Importamos módulos de Auth y App para instanciar la creación aislada
-import { initializeApp, getApps, getApp } from "firebase/app";
+import { initializeApp, getApps } from "firebase/app";
 import { getAuth, createUserWithEmailAndPassword, signOut as secondarySignOut } from "firebase/auth";
 import { auth, db } from "../../../lib/firebase";
 import { 
@@ -36,19 +35,20 @@ import {
   Save 
 } from "lucide-react";
 
+type RolUsuario = "ESTUDIANTE" | "PROFESOR" | "JEFE_CARRERA" | "ADMIN";
+
 interface UsuarioItem {
   id: string;
   nombre: string;
   correo: string;
   matricula_nomina: string;
-  rol: "ESTUDIANTE" | "PROFESOR" | "JEFE_CARRERA" | "ADMIN";
+  rol: RolUsuario;
   activo: boolean;
   bloqueadoPorSeguridad?: boolean;
   intentosFallidos?: number;
   carrera?: string;
 }
 
-// Oferta académica oficial del Instituto Tecnológico de Toluca (TecNM)
 const CARRERAS_ITTOLUCA = [
   "INGENIERÍA EN TECNOLOGÍAS DE LA INFORMACIÓN Y COMUNICACIONES",
   "INGENIERÍA EN SISTEMAS COMPUTACIONALES",
@@ -68,28 +68,51 @@ export default function AdminDashboardPage() {
   const [loadingAuth, setLoadingAuth] = useState(true);
   const [esAdmin, setEsAdmin] = useState(false);
 
-  // Estados del CRUD
   const [usuarios, setUsuarios] = useState<UsuarioItem[]>([]);
   const [cargandoLista, setCargandoLista] = useState(true);
   const [filtro, setFiltro] = useState("");
   const [mensaje, setMensaje] = useState<{ tipo: "exito" | "error"; texto: string } | null>(null);
 
-  // Formulario de Alta
   const [nombre, setNombre] = useState("");
   const [matricula, setMatricula] = useState("");
   const [correoUsuario, setCorreoUsuario] = useState("");
   const [password, setPassword] = useState("");
-  const [rol, setRol] = useState<"ESTUDIANTE" | "PROFESOR" | "JEFE_CARRERA" | "ADMIN">("ESTUDIANTE");
+  const [rol, setRol] = useState<RolUsuario>("ESTUDIANTE");
   const [carrera, setCarrera] = useState(CARRERAS_ITTOLUCA[0]);
   const [creando, setCreando] = useState(false);
 
-  // Estado para Edición Rápida (Modal)
   const [usuarioEditando, setUsuarioEditando] = useState<UsuarioItem | null>(null);
   const [editNombre, setEditNombre] = useState("");
   const [editMatricula, setEditMatricula] = useState("");
   const [editCarrera, setEditCarrera] = useState("");
 
-  // 1. Verificación RBAC de SysAdmin
+  const cargarUsuarios = useCallback(async () => {
+    setCargandoLista(true);
+    try {
+      const snap = await getDocs(collection(db, "usuarios"));
+      const lista: UsuarioItem[] = snap.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          nombre: String(data.nombre || "Sin Nombre"),
+          correo: String(data.correo || "Sin Correo"),
+          matricula_nomina: String(data.matricula_nomina || "S/N"),
+          rol: (data.rol as RolUsuario) || "ESTUDIANTE",
+          activo: data.activo !== false,
+          bloqueadoPorSeguridad: Boolean(data.bloqueadoPorSeguridad),
+          intentosFallidos: Number(data.intentosFallidos || 0),
+          carrera: String(data.carrera || ""),
+        };
+      });
+      setUsuarios(lista);
+    } catch (err) {
+      console.error("Error al cargar lista de usuarios:", err);
+      setMensaje({ tipo: "error", texto: "No se pudieron cargar los usuarios." });
+    } finally {
+      setCargandoLista(false);
+    }
+  }, []);
+
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       if (!user) {
@@ -117,42 +140,12 @@ export default function AdminDashboardPage() {
     return () => unsubscribe();
   }, [router]);
 
-  // Carga de usuarios tras confirmar permisos
   useEffect(() => {
     if (esAdmin) {
       cargarUsuarios();
     }
-  }, [esAdmin]);
+  }, [esAdmin, cargarUsuarios]);
 
-  // 2. Consulta de Usuarios en Firestore (READ)
-  const cargarUsuarios = async () => {
-    setCargandoLista(true);
-    try {
-      const snap = await getDocs(collection(db, "usuarios"));
-      const lista: UsuarioItem[] = snap.docs.map((d) => {
-        const data = d.data();
-        return {
-          id: d.id,
-          nombre: data.nombre || "Sin Nombre",
-          correo: data.correo || "Sin Correo",
-          matricula_nomina: data.matricula_nomina || "S/N",
-          rol: data.rol || "ESTUDIANTE",
-          activo: data.activo !== false,
-          bloqueadoPorSeguridad: data.bloqueadoPorSeguridad || false,
-          intentosFallidos: data.intentosFallidos || 0,
-          carrera: data.carrera || "",
-        };
-      });
-      setUsuarios(lista);
-    } catch (err) {
-      console.error("Error al cargar lista de usuarios:", err);
-      setMensaje({ tipo: "error", texto: "No se pudieron cargar los usuarios." });
-    } finally {
-      setCargandoLista(false);
-    }
-  };
-
-  // 3. Alta de Nuevo Usuario en Authentication + Firestore simultáneamente
   const handleCrearUsuario = async (e: React.FormEvent) => {
     e.preventDefault();
     setCreando(true);
@@ -162,12 +155,10 @@ export default function AdminDashboardPage() {
     const correoInstitucionalCompleto = `${usuarioLimpio}@toluca.tecnm.mx`;
 
     try {
-      // Configuración de la app secundaria en memoria para no desloguear al Admin
       const appConfig = auth.app.options;
       const secondaryApp = getApps().find(a => a.name === "SecondaryApp") || initializeApp(appConfig, "SecondaryApp");
       const secondaryAuth = getAuth(secondaryApp);
 
-      // A) Crear cuenta en Firebase Authentication
       const userCredential = await createUserWithEmailAndPassword(
         secondaryAuth,
         correoInstitucionalCompleto,
@@ -175,11 +166,8 @@ export default function AdminDashboardPage() {
       );
 
       const nuevoAuthUid = userCredential.user.uid;
-
-      // Cerrar la sesión secundaria inmediatamente para que quede limpio
       await secondarySignOut(secondaryAuth);
 
-      // B) Registrar el perfil en Firestore usando exactamente el mismo UID de Authentication
       await setDoc(doc(db, "usuarios", nuevoAuthUid), {
         uid: nuevoAuthUid,
         nombre: nombre.trim().toUpperCase(),
@@ -196,7 +184,6 @@ export default function AdminDashboardPage() {
         creadoPor: currentUser?.uid,
       });
 
-      // C) Emisión de log forense
       try {
         await addDoc(collection(db, "auditoria_logs"), {
           accion: "ALTA_USUARIO",
@@ -205,8 +192,8 @@ export default function AdminDashboardPage() {
           ejecutadoPor: currentUser?.email || currentUser?.uid,
           modulo: "ADMIN_DASHBOARD",
           severidad: "MEDIA",
-          fecha: serverTimestamp(),
-          detalle: `SysAdmin aprovisionó cuenta en Auth y Firestore para ${nombre.trim().toUpperCase()} (${correoInstitucionalCompleto}) con rol ${rol}`,
+          timestamp: serverTimestamp(),
+          detalle: `SysAdmin aprovisionó cuenta para ${nombre.trim().toUpperCase()} (${correoInstitucionalCompleto}) con rol ${rol}`,
         });
       } catch (logErr) {
         console.warn("Log de auditoría no persistido:", logErr);
@@ -222,14 +209,15 @@ export default function AdminDashboardPage() {
       setCorreoUsuario("");
       setPassword("");
       await cargarUsuarios();
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error("Error al aprovisionar usuario:", err);
+      const firebaseErr = err as { code?: string };
       let errorTexto = "Error al registrar el usuario.";
-      if (err.code === "auth/email-already-in-use") {
+      if (firebaseErr.code === "auth/email-already-in-use") {
         errorTexto = "El correo ya está registrado.";
-      } else if (err.code === "auth/weak-password") {
+      } else if (firebaseErr.code === "auth/weak-password") {
         errorTexto = "La contraseña debe tener al menos 6 caracteres.";
-      } else if (err.code === "auth/invalid-email") {
+      } else if (firebaseErr.code === "auth/invalid-email") {
         errorTexto = "El formato de correo institucional no es válido.";
       }
       setMensaje({ tipo: "error", texto: errorTexto });
@@ -238,7 +226,6 @@ export default function AdminDashboardPage() {
     }
   };
 
-  // 4. Modificación de Estado y Desbloqueo Real en Firestore (UPDATE / GOBERNANZA)
   const toggleEstadoUsuario = async (u: UsuarioItem) => {
     try {
       const estaBloqueado = !u.activo || u.bloqueadoPorSeguridad;
@@ -260,7 +247,7 @@ export default function AdminDashboardPage() {
           ejecutadoPor: currentUser?.email || currentUser?.uid,
           modulo: "ADMIN_DASHBOARD",
           severidad: nuevoEstadoActivo ? "MEDIA" : "ALTA",
-          fecha: serverTimestamp(),
+          timestamp: serverTimestamp(),
           detalle: `SysAdmin ${nuevoEstadoActivo ? "desbloqueó y reseteó a 0 los intentos de" : "suspendió"} la cuenta ${u.nombre}`,
         });
       } catch (logErr) {
@@ -291,8 +278,7 @@ export default function AdminDashboardPage() {
     }
   };
 
-  // 5. Cambio de Rol (UPDATE)
-  const cambiarRolUsuario = async (userId: string, nuevoRol: "ESTUDIANTE" | "PROFESOR" | "JEFE_CARRERA" | "ADMIN") => {
+  const cambiarRolUsuario = async (userId: string, nuevoRol: RolUsuario) => {
     try {
       await updateDoc(doc(db, "usuarios", userId), {
         rol: nuevoRol,
@@ -314,7 +300,6 @@ export default function AdminDashboardPage() {
     }
   };
 
-  // 6. Guardar Edición Completa (UPDATE)
   const guardarEdicion = async () => {
     if (!usuarioEditando) return;
     try {
@@ -347,7 +332,6 @@ export default function AdminDashboardPage() {
     }
   };
 
-  // 7. Eliminar Usuario (DELETE)
   const handleEliminarUsuario = async (u: UsuarioItem) => {
     const confirmar = window.confirm(`¿Deseas eliminar el perfil de ${u.nombre}? Esta acción no elimina sus credenciales de acceso.`);
     if (!confirmar) return;
@@ -362,7 +346,6 @@ export default function AdminDashboardPage() {
     }
   };
 
-  // Filtro reactivo para la tabla
   const usuariosFiltrados = usuarios.filter(
     (u) =>
       u.nombre.toLowerCase().includes(filtro.toLowerCase()) ||
@@ -406,8 +389,6 @@ export default function AdminDashboardPage() {
   return (
     <main className="min-h-[85vh] bg-slate-950 text-white p-6 sm:p-10">
       <div className="max-w-7xl mx-auto space-y-8">
-        
-        {/* Encabezado */}
         <div>
           <h1 className="text-2xl sm:text-3xl font-black text-white tracking-tight">
             Gestión de usuarios
@@ -417,7 +398,6 @@ export default function AdminDashboardPage() {
           </p>
         </div>
 
-        {/* Notificaciones */}
         {mensaje && (
           <div
             className={`p-3.5 rounded-xl border text-xs flex items-center gap-2.5 animate-in fade-in ${
@@ -435,7 +415,6 @@ export default function AdminDashboardPage() {
           </div>
         )}
 
-        {/* Sección 1: Formulario de Alta (CREATE) */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 flex flex-col justify-between">
             <div className="space-y-3">
@@ -472,7 +451,7 @@ export default function AdminDashboardPage() {
                 <label className="block text-[10px] font-mono uppercase text-slate-400 mb-1">Rol a Asignar</label>
                 <select
                   value={rol}
-                  onChange={(e) => setRol(e.target.value as any)}
+                  onChange={(e) => setRol(e.target.value as RolUsuario)}
                   className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-xs text-white focus:outline-none focus:ring-1 focus:ring-amber-500"
                 >
                   <option value="ESTUDIANTE">ESTUDIANTE</option>
@@ -553,7 +532,6 @@ export default function AdminDashboardPage() {
           </form>
         </div>
 
-        {/* Sección 2: CRUD y Gobernanza de Cuentas */}
         <div className="space-y-4 pt-6 border-t border-slate-800">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>
@@ -620,7 +598,7 @@ export default function AdminDashboardPage() {
                           <td className="px-4 py-3">
                             <select
                               value={u.rol}
-                              onChange={(e) => cambiarRolUsuario(u.id, e.target.value as any)}
+                              onChange={(e) => cambiarRolUsuario(u.id, e.target.value as RolUsuario)}
                               className="bg-slate-950 border border-slate-700 text-slate-200 text-[11px] rounded-lg px-2 py-1 focus:outline-none focus:border-amber-500"
                             >
                               <option value="ESTUDIANTE">ESTUDIANTE</option>
@@ -686,7 +664,6 @@ export default function AdminDashboardPage() {
           </div>
         </div>
 
-        {/* Modal de Edición Rápida */}
         {usuarioEditando && (
           <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
             <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl animate-in fade-in">
@@ -766,7 +743,6 @@ export default function AdminDashboardPage() {
             </div>
           </div>
         )}
-
       </div>
     </main>
   );

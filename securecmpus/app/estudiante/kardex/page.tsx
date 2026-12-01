@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { onAuthStateChanged, signOut, User } from "firebase/auth";
+import { onAuthStateChanged, signOut } from "firebase/auth";
 import { collection, query, where, getDocs, doc, getDoc } from "firebase/firestore";
 import { auth, db } from "../../../lib/firebase";
 import { 
@@ -31,11 +31,24 @@ interface MateriaKardex {
   periodo: string;
 }
 
+interface GrupoDocData {
+  claveMateria?: string;
+  nombreMateria?: string;
+  periodo?: string;
+  numeroUnidades?: number;
+}
+
+interface CalifDocData {
+  alumnoUid?: string;
+  grupoId?: string;
+  unidades?: (number | null)[];
+  [key: string]: unknown;
+}
+
 const TOTAL_CREDITOS_CARRERA = 260;
 
 export default function KardexPage() {
   const router = useRouter();
-  const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState("");
   const [materiasKardex, setMateriasKardex] = useState<MateriaKardex[]>([]);
@@ -53,7 +66,6 @@ export default function KardexPage() {
         router.push("/login");
         return;
       }
-      setCurrentUser(user);
 
       try {
         const userDoc = await getDoc(doc(db, "usuarios", user.uid));
@@ -63,20 +75,34 @@ export default function KardexPage() {
           return;
         }
 
-        // Consultar inscripciones, grupos y calificaciones
+        const userData = userDoc.data();
+        if (userData.activo === false) {
+          await signOut(auth);
+          setErrorMsg("Cuenta suspendida por seguridad. Contacta al Administrador.");
+          setLoading(false);
+          return;
+        }
+
+        if (userData.rol !== "ESTUDIANTE" && userData.rol !== "ADMIN") {
+          setErrorMsg("Acceso restringido (403): Vista exclusiva para estudiantes matriculados.");
+          setLoading(false);
+          return;
+        }
+
+        // Consultar inscripciones, grupos y calificaciones filtradas por UID
         const [inscripcionesSnap, gruposSnap, calificacionesSnap] = await Promise.all([
           getDocs(query(collection(db, "inscripciones"), where("alumnoUid", "==", user.uid))),
           getDocs(collection(db, "grupos")),
           getDocs(query(collection(db, "calificaciones"), where("alumnoUid", "==", user.uid)))
         ]);
 
-        const mapaGrupos = new Map<string, any>();
-        gruposSnap.forEach((g) => mapaGrupos.set(g.id, g.data()));
+        const mapaGrupos = new Map<string, GrupoDocData>();
+        gruposSnap.forEach((g) => mapaGrupos.set(g.id, g.data() as GrupoDocData));
 
-        const mapaCalificaciones = new Map<string, any>();
+        const mapaCalificaciones = new Map<string, CalifDocData>();
         calificacionesSnap.forEach((c) => {
-          const cData = c.data();
-          if (cData.grupoId) {
+          const cData = c.data() as CalifDocData;
+          if (cData.grupoId && cData.alumnoUid === user.uid) {
             mapaCalificaciones.set(cData.grupoId, cData);
           }
         });
@@ -88,7 +114,9 @@ export default function KardexPage() {
 
         inscripcionesSnap.forEach((inscDoc) => {
           const inscData = inscDoc.data();
-          const grupoId = inscData.grupoId;
+          if (inscData.alumnoUid !== user.uid) return;
+
+          const grupoId = String(inscData.grupoId || "");
           const grupoInfo = mapaGrupos.get(grupoId);
           const califInfo = mapaCalificaciones.get(grupoId);
 
@@ -134,7 +162,7 @@ export default function KardexPage() {
 
           materiasCalculadas.push({
             id: inscDoc.id,
-            semestre: 1,
+            semestre: 9,
             clave: grupoInfo?.claveMateria || "S/C",
             nombre: grupoInfo?.nombreMateria || "Materia Inscrita",
             creditos: creditosMateria,
@@ -194,7 +222,6 @@ export default function KardexPage() {
 
   return (
     <div className="space-y-6 py-6 max-w-7xl mx-auto px-4">
-      {/* Cabecera */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b border-slate-800 pb-5">
         <div>
           <div className="inline-flex items-center gap-2 bg-blue-950/70 border border-blue-800/60 px-3 py-1 rounded-full text-[11px] font-semibold text-blue-300 mb-2">
@@ -227,7 +254,6 @@ export default function KardexPage() {
         </div>
       </div>
 
-      {/* Tarjetas de Avance */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         <div className="p-5 rounded-2xl bg-slate-900/60 border border-slate-800 space-y-2 shadow-lg">
           <div className="flex items-center justify-between text-slate-400 text-xs">
@@ -282,7 +308,6 @@ export default function KardexPage() {
         </div>
       </div>
 
-      {/* Tabla Oficial de Asignaturas */}
       <div className="rounded-2xl border border-slate-800 bg-slate-900/60 overflow-hidden shadow-xl">
         <div className="p-4 border-b border-slate-800 flex items-center justify-between">
           <h2 className="text-sm font-bold text-white flex items-center gap-2">

@@ -36,7 +36,7 @@ jobs:
         run: npm audit --audit-level=critical
 
       - name: Análisis estático de código (ESLint)
-        run: npm run lint || true
+        run: npm run lint
 
       - name: Compilación de producción (Next.js Build)
         env:

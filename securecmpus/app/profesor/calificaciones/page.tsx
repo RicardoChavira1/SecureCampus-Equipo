@@ -47,6 +47,16 @@ interface InfoGrupo {
   profesorUid: string;
 }
 
+interface CalificacionDocData {
+  id: string;
+  alumnoUid?: string;
+  unidades?: (number | null)[];
+  calificacionFinal?: number | null;
+  estatus?: "Aprobada" | "No aprobada" | "En curso";
+  cerrado?: boolean;
+  [key: string]: unknown;
+}
+
 function ProfesorCalificacionesContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -78,7 +88,7 @@ function ProfesorCalificacionesContent() {
         }
 
         const userData = userDoc.data();
-        const rol = userData.rol || "";
+        const rol = String(userData.rol || "");
         setRolUsuario(rol);
 
         if (userData.activo === false || (rol !== "PROFESOR" && rol !== "ADMIN")) {
@@ -103,8 +113,7 @@ function ProfesorCalificacionesContent() {
 
         const dataG = grupoDoc.data();
 
-        // 2. Control ReBAC / Anti-IDOR (SC-LAB-006 / 007):
-        // Verificar que el profesor conectado sea el titular real del grupo
+        // 2. Control ReBAC / Anti-IDOR (SC-LAB-006 / 007)
         if (rol === "PROFESOR" && dataG.profesorUid !== currentUser.uid) {
           await addDoc(collection(db, "auditoria_logs"), {
             usuarioUid: currentUser.uid,
@@ -123,11 +132,11 @@ function ProfesorCalificacionesContent() {
 
         setInfoGrupo({
           id: grupoDoc.id,
-          claveMateria: dataG.claveMateria || "",
-          nombreMateria: dataG.nombreMateria || "",
-          periodo: dataG.periodo || "",
+          claveMateria: String(dataG.claveMateria || ""),
+          nombreMateria: String(dataG.nombreMateria || ""),
+          periodo: String(dataG.periodo || ""),
           numeroUnidades: unidadesGrupo,
-          profesorUid: dataG.profesorUid || "",
+          profesorUid: String(dataG.profesorUid || ""),
         });
 
         // 3. Traer alumnos inscritos en este grupo específico
@@ -145,15 +154,17 @@ function ProfesorCalificacionesContent() {
         usuariosSnap.forEach((u) => {
           const uData = u.data();
           mapaUsuarios.set(u.id, {
-            noControl: uData.matricula_nomina || uData.matricula || "S/N",
-            nombre: uData.nombre || uData.correo || "Estudiante",
+            noControl: String(uData.matricula_nomina || uData.matricula || "S/N"),
+            nombre: String(uData.nombre || uData.correo || "Estudiante"),
           });
         });
 
-        const mapaCalificaciones = new Map<string, any>();
+        const mapaCalificaciones = new Map<string, CalificacionDocData>();
         calificacionesSnap.forEach((c) => {
-          const cData = c.data();
-          mapaCalificaciones.set(cData.alumnoUid, { id: c.id, ...cData });
+          const cData = c.data() as CalificacionDocData;
+          if (cData.alumnoUid) {
+            mapaCalificaciones.set(cData.alumnoUid, { ...cData, id: c.id });
+          }
         });
 
         // 4. Ensamblar la lista de alumnos
@@ -161,7 +172,7 @@ function ProfesorCalificacionesContent() {
 
         inscripcionesSnap.forEach((insDoc) => {
           const insData = insDoc.data();
-          const alumnoUid = insData.alumnoUid;
+          const alumnoUid = String(insData.alumnoUid || "");
           const datosUsuario = mapaUsuarios.get(alumnoUid) || {
             noControl: "S/N",
             nombre: "Estudiante",
@@ -210,8 +221,6 @@ function ProfesorCalificacionesContent() {
     return () => unsubscribe();
   }, [router, grupoId]);
 
-  // Validación estricta de entrada (SC-LAB-006):
-  // Rechaza NaN, infinitos, negativos, mayores a 100 y más de 2 decimales
   const validarNota = (valor: string): number | null => {
     if (valor.trim() === "") return null;
     if (!/^\d+(\.\d{1,2})?$/.test(valor.trim())) return NaN;
@@ -223,7 +232,7 @@ function ProfesorCalificacionesContent() {
   const handleCalificacionChange = (actaId: string, idxUnidad: number, valor: string) => {
     const parsed = validarNota(valor);
     if (valor.trim() !== "" && Number.isNaN(parsed)) {
-      return; // Ignora entradas fuera de rango [0, 100] o con más de 2 decimales
+      return;
     }
 
     setAlumnos((prev) =>
@@ -244,7 +253,6 @@ function ProfesorCalificacionesContent() {
       return;
     }
 
-    // Revalidación final antes de enviar a Firestore
     for (const nota of alumno.unidades) {
       if (nota !== null && (!Number.isFinite(nota) || nota < 0 || nota > 100)) {
         alert("Validación rechazada (400): Todas las calificaciones deben estar entre 0 y 100.");
@@ -276,7 +284,7 @@ function ProfesorCalificacionesContent() {
         promedio = null;
       }
 
-      const payload: Record<string, any> = {
+      const payload: Record<string, unknown> = {
         alumnoUid: alumno.alumnoUid,
         grupoId: infoGrupo.id,
         claveMateria: infoGrupo.claveMateria,
@@ -295,15 +303,35 @@ function ProfesorCalificacionesContent() {
         payload[`u${idx + 1}`] = nota;
       });
 
+      // 1. Persistencia primaria de la calificación
       await setDoc(doc(db, "calificaciones", alumno.actaId), payload, { merge: true });
 
-      // Trazabilidad Forense Inmutable (auditoria_logs)
+      // 2. Patrón Transactional Outbox (SC-LAB-006):
+      // Encola notificación asíncrona sin bloquear la operación académica principal
+      try {
+        await addDoc(collection(db, "notification_outbox"), {
+          alumnoUid: alumno.alumnoUid,
+          noControl: alumno.noControl,
+          grupoId: infoGrupo.id,
+          claveMateria: infoGrupo.claveMateria,
+          nombreMateria: infoGrupo.nombreMateria,
+          calificacionFinal: promedio,
+          estatus: estatusFinal,
+          estadoDespacho: "PENDIENTE",
+          creadoPor: user.uid,
+          creadoEn: serverTimestamp(),
+        });
+      } catch (outboxErr) {
+        console.warn("Outbox diferido (no bloquea calificación):", outboxErr);
+      }
+
+      // 3. Trazabilidad Forense Inmutable (auditoria_logs)
       await addDoc(collection(db, "auditoria_logs"), {
         usuarioUid: user.uid,
         rol: rolUsuario || "PROFESOR",
         accion: "MODIFICACION_CALIFICACION",
         recurso: `calificaciones/${alumno.actaId}`,
-        detalle: `Grupo ${infoGrupo.claveMateria} | Alumno ${alumno.noControl} | Final: ${promedio ?? "En curso"} (${estatusFinal})`,
+        detalle: `Grupo ${infoGrupo.claveMateria} | Alumno ${alumno.noControl} | Final: ${promedio ?? "En curso"} (${estatusFinal}) | Outbox encolado`,
         timestamp: serverTimestamp(),
       });
 
@@ -311,7 +339,7 @@ function ProfesorCalificacionesContent() {
         prev.map((a) => (a.actaId === alumno.actaId ? { ...a, calificacionFinal: promedio, estatus: estatusFinal } : a))
       );
 
-      setNoticia(`Calificaciones de [${alumno.noControl}] ${alumno.nombreCompleto} guardadas y auditadas: ${estatusFinal}.`);
+      setNoticia(`Calificaciones de [${alumno.noControl}] ${alumno.nombreCompleto} guardadas, auditadas y encoladas en Outbox: ${estatusFinal}.`);
     } catch (err) {
       console.error("Error al guardar calificaciones:", err);
       alert("Error al asentar notas en el servidor. Verifica tus permisos sobre este grupo.");
@@ -344,12 +372,11 @@ function ProfesorCalificacionesContent() {
 
   return (
     <div className="space-y-6 py-6 max-w-7xl mx-auto px-4">
-      {/* Cabecera */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b border-slate-800 pb-5">
         <div>
           <div className="inline-flex items-center gap-2 bg-emerald-950/70 border border-emerald-800/60 px-3 py-1 rounded-full text-[11px] font-semibold text-emerald-300 mb-2">
             <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-            <span>Acta de Evaluación Oficial · Control ReBAC Activo</span>
+            <span>Acta de Evaluación Oficial · ReBAC + Outbox Activos</span>
           </div>
           <h1 className="text-3xl font-black text-white tracking-tight">
             {infoGrupo.nombreMateria}
@@ -384,7 +411,6 @@ function ProfesorCalificacionesContent() {
         </div>
       )}
 
-      {/* Tabla Oficial de Alumnos */}
       <div className="rounded-2xl border border-slate-800 bg-slate-900/60 overflow-hidden shadow-xl">
         <div className="p-4 border-b border-slate-800 flex items-center justify-between">
           <h2 className="text-sm font-bold text-white flex items-center gap-2">
@@ -428,7 +454,6 @@ function ProfesorCalificacionesContent() {
                       {alumno.nombreCompleto}
                     </td>
 
-                    {/* Casillas de Unidades */}
                     {Array.from({ length: infoGrupo.numeroUnidades }, (_, idx) => (
                       <td key={idx} className="px-2 py-3 text-center">
                         <input

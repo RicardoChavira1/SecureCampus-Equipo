@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { onAuthStateChanged, signOut, User } from "firebase/auth";
@@ -23,7 +23,7 @@ interface Solicitud {
   tipo: string;
   motivo: string;
   estatus: "PENDIENTE" | "APROBADA" | "RECHAZADA";
-  fechaCreacion?: any;
+  fechaCreacion?: unknown;
 }
 
 export default function SolicitudesPage() {
@@ -36,20 +36,7 @@ export default function SolicitudesPage() {
   const [enviando, setEnviando] = useState(false);
   const [mensaje, setMensaje] = useState<{ tipo: "ok" | "err"; texto: string } | null>(null);
 
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (u) => {
-      if (!u) {
-        router.push("/login");
-        return;
-      }
-      setUser(u);
-      await cargarSolicitudes(u.uid);
-      setLoading(false);
-    });
-    return () => unsub();
-  }, [router]);
-
-  const cargarSolicitudes = async (uid: string) => {
+  const cargarSolicitudes = useCallback(async (uid: string) => {
     try {
       const q = query(collection(db, "solicitudes"), where("alumnoUid", "==", uid));
       const snap = await getDocs(q);
@@ -58,9 +45,9 @@ export default function SolicitudesPage() {
         const data = d.data();
         docs.push({
           id: d.id,
-          tipo: data.tipo,
-          motivo: data.motivo,
-          estatus: data.estatus || "PENDIENTE",
+          tipo: String(data.tipo || ""),
+          motivo: String(data.motivo || ""),
+          estatus: (data.estatus as Solicitud["estatus"]) || "PENDIENTE",
           fechaCreacion: data.fechaCreacion
         });
       });
@@ -68,7 +55,28 @@ export default function SolicitudesPage() {
     } catch {
       setMensaje({ tipo: "err", texto: "No se pudieron cargar las solicitudes." });
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (u) => {
+      if (!u) {
+        router.push("/login");
+        return;
+      }
+
+      const userSnap = await getDoc(doc(db, "usuarios", u.uid));
+      if (userSnap.exists() && userSnap.data().activo === false) {
+        await signOut(auth);
+        router.push("/login");
+        return;
+      }
+
+      setUser(u);
+      await cargarSolicitudes(u.uid);
+      setLoading(false);
+    });
+    return () => unsub();
+  }, [router, cargarSolicitudes]);
 
   const handleCrear = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -93,12 +101,11 @@ export default function SolicitudesPage() {
       // Registro en bitácora forense de auditoría
       await addDoc(collection(db, "auditoria_logs"), {
         usuarioUid: user.uid,
-        usuarioCorreo: user.email,
+        rol: String(userData?.rol || "ESTUDIANTE"),
         accion: "CREAR_SOLICITUD",
-        modulo: "SOLICITUDES",
-        detalles: `Solicitud registrada: ${tipo}`,
-        severidad: "INFO",
-        fecha: serverTimestamp()
+        recurso: "solicitudes",
+        detalle: `Solicitud registrada: ${tipo}`,
+        timestamp: serverTimestamp()
       });
 
       setMotivo("");
