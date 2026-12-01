@@ -141,9 +141,11 @@ export default function AdminDashboardPage() {
   }, [router]);
 
   useEffect(() => {
-    if (esAdmin) {
+    if (!esAdmin) return;
+    const timer = setTimeout(() => {
       cargarUsuarios();
-    }
+    }, 0);
+    return () => clearTimeout(timer);
   }, [esAdmin, cargarUsuarios]);
 
   const handleCrearUsuario = async (e: React.FormEvent) => {

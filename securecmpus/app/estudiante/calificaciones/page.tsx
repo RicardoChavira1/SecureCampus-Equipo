@@ -80,10 +80,10 @@ export default function CalificacionesPage() {
           getDocs(query(collection(db, "calificaciones"), where("alumnoUid", "==", currentUser.uid)))
         ]);
 
-        const mapaGrupos = new Map<string, any>();
+        const mapaGrupos = new Map<string, Record<string, unknown>>();
         gruposSnap.forEach((g) => mapaGrupos.set(g.id, g.data()));
 
-        const mapaCalificaciones = new Map<string, any>();
+        const mapaCalificaciones = new Map<string, Record<string, unknown>>();
         calificacionesSnap.forEach((c) => {
           const cData = c.data();
           // Defensa en profundidad: validar propiedad explícita en cliente además de Firestore Rules
@@ -121,8 +121,9 @@ export default function CalificacionesPage() {
           materiasLista.push({
             id: inscDoc.id,
             semestre: Number(califInfo?.semestre || 9),
-            nombre: grupoInfo?.nombreMateria || "Materia Inscrita",
-            creditos: Number(califInfo?.creditos || 5),
+nombre: typeof grupoInfo?.nombreMateria === "string" && grupoInfo.nombreMateria.trim() !== ""
+  ? grupoInfo.nombreMateria
+  : "Materia Inscrita",            creditos: Number(califInfo?.creditos || 5),
             unidades: unidadesArr,
             calificacionFinal: typeof califInfo?.calificacionFinal === "number" ? califInfo.calificacionFinal : null,
           });
