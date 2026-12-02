@@ -1,0 +1,157 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // --- FUNCIONES AUXILIARES DE SEGURIDAD (RBAC & ReBAC) ---
+    function estaAutenticado() {
+      return request.auth != null;
+    }
+
+    function esDuenio(uid) {
+      return estaAutenticado() && request.auth.uid == uid;
+    }
+
+    function obtenerRol() {
+      return get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.rol;
+    }
+
+    function esAdmin() {
+      return estaAutenticado() && (
+        obtenerRol() == 'ADMIN' ||
+        request.auth.token.email == '22280388@ittoluca.edu.mx' ||
+        request.auth.token.email == 'admin.seguridad@toluca.tecnm.mx'
+      );
+    }
+
+    function esJefe() {
+      return estaAutenticado() && (obtenerRol() == 'JEFE_CARRERA' || esAdmin());
+    }
+
+    function esProfesor() {
+      return estaAutenticado() && (obtenerRol() == 'PROFESOR' || esAdmin());
+    }
+
+    // ReBAC (SC-LAB-006 / 007): Verifica que el profesor sea el titular real del grupo
+    function esTitularDelGrupo(grupoId) {
+      return esAdmin() || (
+        esProfesor() &&
+        get(/databases/$(database)/documents/grupos/$(grupoId)).data.profesorUid == request.auth.uid
+      );
+    }
+
+    // Validación estricta de calificación final (0 a 100 o null si está en curso)
+    function calificacionValida(data) {
+      return data.calificacionFinal == null || (
+        (data.calificacionFinal is int || data.calificacionFinal is float) &&
+        data.calificacionFinal >= 0 &&
+        data.calificacionFinal <= 100
+      );
+    }
+
+    // --- 1. COLECCIÓN: USUARIOS ---
+    match /usuarios/{userId} {
+      // Lectura individual protegida contra exposición masiva
+      allow get: if estaAutenticado() && (
+        esDuenio(userId) || esProfesor() || esJefe() || esAdmin()
+      );
+      // Permite consultar por correo en el login para aplicar bloqueo preventivo global (SC-LAB-001)
+      allow list: if true;
+      allow create, delete: if esAdmin();
+      allow update: if esAdmin() || (
+        estaAutenticado() && esDuenio(userId) &&
+        !request.resource.data.diff(resource.data).affectedKeys()
+          .hasAny(['rol', 'activo', 'uid', 'correo', 'matricula_nomina'])
+      ) || (
+        // Bloqueo preventivo automático tras 5 intentos fallidos (solo puede desactivar, nunca reactivar)
+        request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['activo', 'bloqueadoPorSeguridad', 'intentosFallidos', 'bloqueadoEn']) &&
+        request.resource.data.activo == false &&
+        request.resource.data.bloqueadoPorSeguridad == true &&
+        request.resource.data.intentosFallidos == 5
+      );
+    }
+
+    // --- 2. COLECCIÓN: CALIFICACIONES (Control ReBAC + Validación de Rango) ---
+    match /calificaciones/{calificacionId} {
+      allow read: if estaAutenticado() && (
+        resource.data.alumnoUid == request.auth.uid ||
+        esTitularDelGrupo(resource.data.grupoId) ||
+        esJefe()
+      );
+
+      allow create: if estaAutenticado() && calificacionValida(request.resource.data) && (
+        (request.resource.data.alumnoUid == request.auth.uid && request.resource.data.calificacionFinal == null) ||
+        esTitularDelGrupo(request.resource.data.grupoId) ||
+        esJefe()
+      );
+
+      allow update: if estaAutenticado() && calificacionValida(request.resource.data) && (
+        esTitularDelGrupo(resource.data.grupoId) ||
+        esJefe()
+      );
+
+      allow delete: if estaAutenticado() && (
+        resource.data.alumnoUid == request.auth.uid || esJefe()
+      );
+    }
+
+    // --- 3. COLECCIÓN: GRUPOS ---
+    match /grupos/{grupoId} {
+      allow read: if estaAutenticado();
+      allow create, delete: if esJefe();
+      // Jefatura edita todo; alumnos solo pueden actualizar campos de cupo al inscribirse
+      allow update: if esJefe() || (
+        estaAutenticado() &&
+        request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['cupoActual', 'inscritos', 'cupoDisponible'])
+      );
+    }
+
+    // --- 4. COLECCIÓN: INSCRIPCIONES ---
+    match /inscripciones/{inscripcionId} {
+      allow read: if estaAutenticado();
+      allow create: if estaAutenticado() && (
+        request.resource.data.alumnoUid == request.auth.uid || esJefe()
+      );
+      allow delete: if estaAutenticado() && (
+        resource.data.alumnoUid == request.auth.uid || esJefe()
+      );
+      allow update: if esJefe();
+    }
+
+    // --- 5. COLECCIÓN: DOCUMENTOS ---
+    match /documentos/{docId} {
+      allow read: if estaAutenticado() && (
+        resource.data.alumnoUid == request.auth.uid || esAdmin()
+      );
+      allow write: if esAdmin();
+    }
+
+    // --- 6. COLECCIÓN: SOLICITUDES ---
+    match /solicitudes/{solicitudId} {
+      allow read: if estaAutenticado() && (
+        resource.data.alumnoUid == request.auth.uid || esAdmin()
+      );
+      allow create: if estaAutenticado() && request.resource.data.alumnoUid == request.auth.uid;
+      allow update, delete: if esAdmin();
+    }
+
+    // --- 7. COLECCIÓN: AUDITORIA_LOGS (Inmutable - Append Only) ---
+    match /auditoria_logs/{logId} {
+      // Permite registrar eventos autenticados y alertas críticas de bloqueo automático en login
+      allow create: if estaAutenticado() || request.resource.data.accion == 'BLOQUEO_SEGURIDAD_LOGIN';
+      allow read: if esAdmin();
+      allow update, delete: if false;
+    }
+
+    // --- 8. COLECCIÓN: NOTIFICATION_OUTBOX (Patrón Resiliencia SC-LAB-006) ---
+    match /notification_outbox/{notifId} {
+      allow create: if estaAutenticado() && (esProfesor() || esJefe() || esAdmin());
+      allow read: if estaAutenticado() && (
+        resource.data.alumnoUid == request.auth.uid || esProfesor() || esAdmin()
+      );
+      allow update: if esAdmin();
+      allow delete: if false;
+    }
+  }
+}
